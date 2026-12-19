@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: logosync-relay
+    env: python
+    runtime: python-3.12
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn relay_server:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: RELAY_TOKEN
+        generateValue: true
+      - key: HEALTH_TOKEN
+        generateValue: true
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: PYTHONDONTWRITEBYTECODE
+        value: "1"
+    healthCheckPath: /health
+    healthCheckQueryString: token=${HEALTH_TOKEN}
+    healthCheckTimeout: 30
+    healthCheckInterval: 60
+    disk:
+      name: logosync_relay
+      mountPath: /tmp
+      sizeGB: 2
+    regions:
+      - oregon
+    autoscaling:
+      minInstances: 1
+      maxInstances: 3
+      targetCPUPercent: 70
+      targetMemoryPercent: 80

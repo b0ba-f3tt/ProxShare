@@ -1,0 +1,24 @@
+# Environment & local secrets
+.env
+desktop-ui/.env
+*.local
+config.json
+
+# Python & PyInstaller builds
+__pycache__/
+*.pyc
+.venv/
+venv/
+desktop-backend/build/
+desktop-backend/dist/
+*.spec
+
+# Node & frontend builds
+desktop-ui/node_modules/
+desktop-ui/dist/
+
+# Temp test artifacts
+_e2e_tmp/
+test/snapshots/ui-polish.png
+test/snapshots/ui-workspace.png
+test/snapshots/ui-activity-open.png

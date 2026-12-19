@@ -1,0 +1,10 @@
+{
+  "peer_id": "",
+  "relay_url": "",
+  "token": "",
+  "default_dir": "",
+  "local_port": 8765,
+  "start_in_tray": false,
+  "tray_start_delay": 5,
+  "poll_interval": 30
+}

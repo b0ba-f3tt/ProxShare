@@ -1,0 +1,495 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-snap: cubic-bezier(0.22, 1, 0.36, 1);
+  --color-canvas: #F8FAFC;
+  --color-panel: #FFFFFF;
+  --color-border: #E2E8F0;
+  --color-text-primary: #0F172A;
+  --color-text-secondary: #475569;
+  --color-accent: #1D4ED8;
+  --color-status-online: #10B981;
+  --color-status-syncing: #F59E0B;
+  --color-status-offline: #EF4444;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background: transparent;
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Inter',
+    system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  height: 100%;
+  width: 100%;
+}
+
+#root {
+  height: 100vh;
+  width: 100vw;
+  background: transparent;
+}
+
+::selection {
+  background-color: rgba(29, 78, 216, 0.16);
+  color: #0F172A;
+}
+
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid rgba(29, 78, 216, 0.45);
+  outline-offset: 1px;
+}
+
+.pywebview-drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.drawer-shell {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 240ms var(--ease-out),
+    visibility 0s linear 240ms;
+}
+
+.drawer-shell[data-open='true'] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 240ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+.drawer-panel {
+  transform: translateY(100%);
+  opacity: 0;
+  transition:
+    transform 240ms var(--ease-out),
+    opacity 200ms var(--ease-out);
+}
+
+.drawer-shell[data-open='true'] .drawer-panel {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+.new-folder-shell {
+  margin-top: 0 !important;
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 180ms var(--ease-out),
+    opacity 160ms var(--ease-out),
+    transform 180ms var(--ease-out),
+    visibility 0s linear 180ms;
+}
+
+.new-folder-shell[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 180ms var(--ease-out),
+    opacity 160ms var(--ease-out),
+    transform 180ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+
+@keyframes dropdownReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.dropdown-reveal {
+  transform-origin: top center;
+  animation: dropdownReveal 180ms var(--ease-snap) forwards;
+}
+
+@keyframes transferItemEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.transfer-item-enter {
+  animation: transferItemEnter 200ms var(--ease-out) forwards;
+}
+
+@keyframes viewSwitchEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.view-switch-enter {
+  animation: viewSwitchEnter 150ms var(--ease-snap) forwards;
+}
+
+@keyframes lightboxFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lightboxScale {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.lightbox-backdrop {
+  animation: lightboxFade 180ms var(--ease-out) forwards;
+}
+
+.lightbox-panel {
+  animation: lightboxScale 220ms var(--ease-out) forwards;
+}
+
+@keyframes mediaFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.media-fade-in {
+  animation: mediaFadeIn 180ms var(--ease-out) forwards;
+}
+
+@keyframes modalBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalBackdropOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modalCardIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes modalCardOut {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97) translateY(4px);
+  }
+}
+
+.modal-backdrop-in {
+  animation: modalBackdropIn 180ms var(--ease-out) forwards;
+}
+
+.modal-backdrop-out {
+  animation: modalBackdropOut 140ms var(--ease-out) forwards;
+}
+
+.modal-card-in {
+  animation: modalCardIn 180ms var(--ease-out) forwards;
+}
+
+.modal-card-out {
+  animation: modalCardOut 140ms var(--ease-out) forwards;
+}
+
+.expand-shell {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 180ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+}
+
+.expand-shell[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+@keyframes badgePop {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.7;
+  }
+  60% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.badge-pop {
+  animation: badgePop 220ms var(--ease-out);
+}
+
+@keyframes checkboxPop {
+  0% {
+    transform: scale(0.9);
+  }
+  55% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.checkbox-control {
+  transition: box-shadow 150ms var(--ease-snap), transform 140ms var(--ease-snap);
+}
+
+.checkbox-control:checked {
+  animation: checkboxPop 160ms var(--ease-snap);
+}
+
+@keyframes pushGlide {
+  0% {
+    transform: translateX(4px);
+  }
+  50% {
+    transform: translateX(6px);
+  }
+  100% {
+    transform: translateX(4px);
+  }
+}
+
+@keyframes pullGlide {
+  0% {
+    transform: translateX(-4px);
+  }
+  50% {
+    transform: translateX(-6px);
+  }
+  100% {
+    transform: translateX(-4px);
+  }
+}
+
+@keyframes trashTilt {
+  0% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(-8deg);
+  }
+  65% {
+    transform: rotate(6deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes refreshSpin {
+  from {
+    transform: rotate(45deg);
+  }
+  to {
+    transform: rotate(405deg);
+  }
+}
+
+.refresh-spinning {
+  animation: refreshSpin 450ms var(--ease-snap);
+}
+
+.icon-motion {
+  transition: transform 180ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .push-btn-enabled:hover .push-arrow {
+    transform: translateX(4px);
+    animation: pushGlide 900ms var(--ease-snap) 180ms infinite;
+  }
+
+  .push-btn-enabled:active .push-arrow {
+    animation: none;
+    transform: translateX(6px);
+  }
+
+  .pull-btn-enabled:hover .pull-arrow {
+    transform: translateX(-4px);
+    animation: pullGlide 900ms var(--ease-snap) 180ms infinite;
+  }
+
+  .pull-btn-enabled:active .pull-arrow {
+    animation: none;
+    transform: translateX(-6px);
+  }
+
+  .up-btn-enabled:hover .up-icon {
+    transform: translateY(-2px);
+  }
+
+  .up-btn-enabled:active .up-icon {
+    transform: translateY(0);
+  }
+
+  .folder-btn-enabled:hover .folder-icon {
+    transform: translateY(-1px) scale(1.05);
+  }
+
+  .delete-btn-enabled:hover .delete-icon {
+    animation: trashTilt 300ms var(--ease-snap);
+  }
+
+  .refresh-btn:hover .refresh-icon:not(.refresh-spinning) {
+    transform: rotate(45deg);
+  }
+
+  .activity-btn:hover .activity-icon {
+    transform: scale(1.1);
+  }
+
+  .win-min-btn:hover .win-min-icon {
+    transform: translateY(1px);
+  }
+
+  .win-max-btn:hover .win-max-icon {
+    transform: scale(1.1);
+  }
+
+  .win-close-btn:hover .win-close-icon {
+    transform: rotate(90deg);
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(15, 23, 42, 0.16);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(15, 23, 42, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-shell,
+  .drawer-shell[data-open='true'],
+  .new-folder-shell,
+  .new-folder-shell[data-open='true'] {
+    transition: opacity 140ms ease, visibility 0s linear 0s;
+    transform: none;
+  }
+
+  .drawer-panel {
+    transform: none;
+    transition: opacity 140ms ease;
+  }
+
+  .dropdown-reveal,
+  .transfer-item-enter,
+  .view-switch-enter,
+  .badge-pop,
+  .checkbox-control:checked,
+  .refresh-spinning,
+  .lightbox-backdrop,
+  .lightbox-panel,
+  .media-fade-in,
+  .modal-backdrop-in,
+  .modal-backdrop-out,
+  .modal-card-in,
+  .modal-card-out {
+    animation: none;
+  }
+
+  .expand-shell,
+  .expand-shell[data-open='true'] {
+    transition: opacity 120ms ease;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
