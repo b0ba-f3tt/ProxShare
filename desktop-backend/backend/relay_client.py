@@ -50,11 +50,17 @@ class RelayClient:
         if action == "list_dir":
             return self.fs.list_dir(payload.get("path", ""))
         if action == "mkdir":
-            return self.fs.mkdir(payload.get("parent_dir", ""), payload.get("folder_name", ""))
+            return self.fs.mkdir(
+                payload.get("parent_dir") or payload.get("parent_path", ""),
+                payload.get("folder_name") or payload.get("name", ""),
+            )
         if action == "delete":
             return self.fs.delete(payload.get("path", ""))
         if action == "rename":
-            return self.fs.rename(payload.get("old_path", ""), payload.get("new_name", ""))
+            return self.fs.rename(
+                payload.get("old_path", ""),
+                payload.get("new_name", ""),
+            )
         if action == "write_file":
             return self.fs.write_file(
                 payload.get("target_dir", ""),
@@ -62,16 +68,18 @@ class RelayClient:
                 payload["content_b64"],
             )
         if action == "read_file":
-            return self.fs.read_file(payload["file_path"])
+            return self.fs.read_file(payload.get("file_path") or payload.get("path", ""))
         if action == "thumbnail":
             return self.fs.thumbnail(
-                payload["file_path"],
+                payload.get("file_path") or payload.get("path", ""),
                 int(payload.get("max_size", 240)),
                 str(payload.get("mode", "cover")),
                 str(payload.get("aspect", "square")),
             )
-        if action == "media_preview":
-            return self.fs.media_preview(payload["file_path"])
+        if action == "media_preview" or action == "preview":
+            return self.fs.media_preview(payload.get("file_path") or payload.get("path", ""))
+        if action == "stat":
+            return self.fs.stat(payload.get("path") or payload.get("file_path", ""))
         raise ValueError(f"Unknown action: {action}")
 
     async def send_rpc(

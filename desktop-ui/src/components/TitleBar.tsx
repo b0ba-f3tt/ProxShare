@@ -105,6 +105,12 @@ export default function TitleBar({
   };
 
   const remotePeer = session?.remote_peer;
+  const lockLabel =
+    session?.transport === 'webrtc-relay'
+      ? '2-Peer Locked · Relayed'
+      : session?.transport === 'webrtc'
+        ? '2-Peer Locked · Global P2P'
+        : '2-Peer Locked · LAN';
 
   return (
     <header
@@ -141,7 +147,7 @@ export default function TitleBar({
             className="h-7 px-2.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-xs font-medium flex items-center gap-1.5"
           >
             <Lock className="w-3 h-3 text-emerald-700" strokeWidth={2} aria-hidden="true" />
-            <span>2-Peer Locked</span>
+            <span>{lockLabel}</span>
             <span className="w-px h-3 bg-emerald-700/20" />
             <span className="font-mono text-[11px] text-emerald-900 max-w-[140px] truncate">
               {remotePeer.device_name}

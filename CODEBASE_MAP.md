@@ -51,7 +51,10 @@ D:/LogoSync/
 │   │   ├── config/
 │   │   │   └── constants.ts
 │   │   ├── lib/
-│   │   │   └── supabase.ts
+│   │   │   ├── supabase.ts
+│   │   │   ├── webrtcConfig.ts
+│   │   │   ├── signaling.ts
+│   │   │   └── webrtcTransport.ts
 │   │   ├── api/
 │   │   │   └── client.ts
 │   │   ├── hooks/
@@ -73,11 +76,14 @@ D:/LogoSync/
 │   └── dist/
 └── test/
     ├── e2e.test.ts
+    ├── webrtc-e2e.test.ts
     └── snapshots/
         ├── ui-login.png
         ├── ui-home.png
+        ├── ui-home-global-p2p.png
         ├── ui-workspace-list.png
         ├── ui-workspace-grid.png
+        ├── ui-workspace-webrtc.png
         ├── ui-preview-modal.png
         ├── ui-transfer-modal.png
         ├── ui-activity-zip.png
@@ -93,17 +99,20 @@ D:/LogoSync/
 - `backend/hardware.py`: `detect_capabilities(force_refresh=False)` using `psutil.sensors_battery()` + WMI `Win32_SystemEnclosure.ChassisTypes` fallback, non-virtual IPv4 detection, `ethernet_lan`/`wifi`/`hotspot_capable`/`bluetooth`, stable `device_fingerprint`, and adaptive `transports`.
 - `backend/discovery.py`: `ProximityDiscovery` UDP multicast (`239.255.45.89:45889`) + broadcast beacon listener/sender with stale pruning and `register_peer()` for local/direct announce.
 - `backend/session.py`: `SessionManager`, `SessionLockedError`, `PairingAuthError`, `SessionAuthError` enforcing strict 2-peer exclusivity via 6-digit pairing PIN (`hmac.compare_digest`) or trusted fingerprint, ephemeral `session_token` bound to `peer_a`/`peer_b`, and PIN rotation on disconnect.
-- `backend/filesystem.py`: `FileSystemEngine`, `HiddenFileError`, `assert_not_hidden_or_dot()`, `is_entry_hidden()` enforcing dotfile prefix and Windows `FILE_ATTRIBUTE_HIDDEN` (`0x2`) / `FILE_ATTRIBUTE_SYSTEM` (`0x4`) checks across `list_dir`, `mkdir`, `delete`, `rename`, `read_file`, `write_file`, `thumbnail` (EXIF-transposed WebP/PNG cover thumbnails, safe SVG previews, `cv2`/`ffmpeg` video frame extraction), and `media_preview`, plus unrestricted logical drive and quick-location `list_roots()`.
+- `backend/filesystem.py`: `FileSystemEngine`, `HiddenFileError`, `assert_not_hidden_or_dot()`, `is_entry_hidden()` enforcing dotfile prefix and Windows `FILE_ATTRIBUTE_HIDDEN` (`0x2`) / `FILE_ATTRIBUTE_SYSTEM` (`0x4`) checks across `list_dir` (skipping `proxshare_in_*.part` temp files), `stat`, `mkdir`, `delete`, `rename`, `read_file`, `write_file`, `thumbnail` (EXIF-transposed WebP/PNG cover thumbnails, safe SVG previews, `cv2`/`ffmpeg` video frame extraction), and `media_preview`, plus unrestricted logical drive and quick-location `list_roots()`.
 - `backend/transfer_zip.py`: Smart ZIP helper (`INCOMPRESSIBLE_EXTENSIONS`, `get_zip_threshold_bytes`, `choose_zip_method`, `default_archive_name`, `sanitize_archive_name`, `create_bundle_zip` with `ZIP_DEFLATED` `compresslevel=6` / `ZIP_STORED` and hidden/dotfile skipping, `safe_extract_zip` with zip-slip and dotfile protection).
-- `backend/relay_client.py`: Optional WebSocket relay fallback delegating local/RPC actions through `FileSystemEngine` and `SessionManager` lock validation.
-- `backend/api.py`: FastAPI backend exposing loopback-guarded management endpoints and authenticated direct P2P endpoints (`/api/p2p/*`).
+- `backend/relay_client.py`: Optional WebSocket relay fallback delegating local/RPC actions (including `stat` and `preview` alias) through `FileSystemEngine` and `SessionManager` lock validation.
+- `backend/api.py`: FastAPI backend exposing loopback-guarded management endpoints, loopback WebRTC local RPC & chunked disk transfer bridge (`/api/local/rpc`, `/api/local/transfer/*`), gated dev/E2E local signaling relay (`WS /api/dev/signaling/{room_code}`), and authenticated direct P2P endpoints (`/api/p2p/*`).
 - `backend/webview_app.py`: Frameless translucent Windows 11 `PyWebView` shell (`1240x780`, min `960x600`), DWM rounded corners (`33=2`) & Acrylic/Mica backdrop (`38=3/2`), module-level `focus_app_window()` (`ShowWindow` + `AttachThreadInput` foreground focus fallback), and `WindowAPI` (`minimize`, `toggle_maximize`, `close`, `pick_folder`, `open_external_url`, `focus_window`).
 - `main.py`: `ProxShareApp` entry point supporting `--tray`, `--port`, `--host`, `--peer-id`, `--receive-dir`, `--no-discovery`, `--config`, `--debug`.
 
 ### `desktop-ui/`
 - `src/config/constants.ts`: `APP_NAME = 'ProxShare'`, `APP_TAGLINE`, `DEV_AUTH_BYPASS`.
 - `src/lib/supabase.ts`: `@supabase/supabase-js` client (`flowType: 'pkce'`, `detectSessionInUrl: !isPyWebViewContext`, `persistSession: true`), local session persistence, offline cached profile (`proxshare.auth.profile`), Email/Password with `emailRedirectTo` + `resendConfirmationEmail`, system-browser OAuth handoff (`skipBrowserRedirect` + `open_external_url`) for Google/GitHub/Microsoft (`azure`), `completeOAuthCallback`, `focusDesktopWindow`, and UUID-guarded `trusted_devices` cloud/local sync.
-- `src/api/client.ts`: `ProxShareAPI` client using relative URLs.
+- `src/lib/webrtcConfig.ts`: STUN defaults (`stun.l.google.com`, `stun1.l.google.com`, `stun.cloudflare.com`), optional TURN env config (`VITE_TURN_URLS`, `VITE_TURN_USERNAME`, `VITE_TURN_CREDENTIAL`), and DataChannel chunk/backpressure constants (`64 KB` chunk, `256 KB` low threshold, `1 MB` high water).
+- `src/lib/signaling.ts`: Unified `SignalingAdapter` supporting **Supabase Realtime Broadcast** (`proxshare-room-${roomCode}`, `broadcast: { self: false }`) in production and loopback WebSocket relay (`LocalWsSignalingAdapter`) in dev/E2E mode.
+- `src/lib/webrtcTransport.ts`: Strict 2-peer locked `WebRTCTransport` over native `RTCPeerConnection` with dual ordered reliable DataChannels (`proxshare-rpc` JSON-RPC + `proxshare-data` binary `arraybuffer` with backpressure flow control), `pc.getStats()` direct vs TURN relay detection, disk-bridged chunked Push/Pull with SHA-256 verification and smart ZIP support, live activity sync, and clean session teardown.
+- `src/api/client.ts`: Unified `ProxShareAPI` transport client (`mode: "lan" | "webrtc"`) keeping all existing LAN HTTP endpoints untouched while routing remote browsing, thumbnails/previews (`Blob` URLs), CRUD, Push, and Pull through `webrtcTransport` in Global P2P mode.
 - `src/components/AppLogo.tsx`: Custom geometric interlocking-node ProxShare brand mark supporting `sm`/`md`/`lg` sizes and `color`/`mono` variants.
 - `src/components/LoginScreen.tsx`: Clean translucent sign-in / sign-up screen with 48px ProxShare hero mark, sliding tab pill, Email/Password form, inline waiting state (`Complete sign-in in your browser…` + `Cancel`) polling `/api/auth/oauth-pending`, **Check your inbox** confirmation banner with 60s resend cooldown, and Google/GitHub/Microsoft OAuth buttons.
 - `src/components/QuickPreviewModal.tsx`: Translucent quick-preview lightbox overlay for images, SVGs, and videos with dimensions/size metadata and `Escape` close.
@@ -135,6 +144,11 @@ D:/LogoSync/
 - `GET /auth/callback` (loopback only; captures query params server-side immediately, handles `#hash` tokens via client POST to `/api/auth/oauth-complete`, and renders branded **Open ProxShare** handoff HTML calling `POST /api/auth/focus-window`)
 - `POST /api/auth/oauth-complete`, `GET /api/auth/oauth-pending` (loopback only; in-memory single-pop pending callback payload with 300s expiry)
 - `POST /api/auth/focus-window` (loopback only; invokes `focus_app_window()` and returns `{"ok": true}`)
+- `POST /api/local/rpc` (loopback only; executes `list_roots`, `list_dir`, `mkdir`, `rename`, `delete`, `thumbnail`, `preview`/`media_preview`, `stat` with `403` hidden/dot enforcement)
+- `POST /api/local/transfer/activity` (loopback only; upserts live WebRTC transfer activity stage/speed/compression metadata)
+- `POST /api/local/transfer/prepare-send`, `GET /api/local/transfer/chunk/{transfer_id}/{item_index}`, `POST /api/local/transfer/finalize/{transfer_id}` (loopback only; disk-backed WebRTC chunked sender bridge with smart ZIP/Auto-ZIP and SHA-256)
+- `POST /api/local/transfer/receive/start`, `POST /api/local/transfer/receive/chunk/{receive_id}`, `POST /api/local/transfer/receive/finish/{receive_id}`, `POST /api/local/transfer/receive/abort/{receive_id}` (loopback only; disk-backed WebRTC receiver bridge with SHA-256 verification, `safe_extract_zip`, hidden-file rejection, and cleanup)
+- `WS /api/dev/signaling/{room_code}` (loopback only; enabled strictly when `PROXSHARE_LOCAL_SIGNALING=1` or `VITE_DEV_AUTH_BYPASS=true`)
 - `GET /relay/status`, `GET /relay/peers` (optional relay fallback status)
 
 ## Build & Test Commands

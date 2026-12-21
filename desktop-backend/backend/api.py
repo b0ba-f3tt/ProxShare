@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -128,6 +129,80 @@ class OAuthCompleteBody(BaseModel):
     token_hash: str = ""
     error: str = ""
     error_description: str = ""
+
+
+class LocalRpcBody(BaseModel):
+    action: str = ""
+    method: str = ""
+    payload: Optional[Dict] = None
+    params: Optional[Dict] = None
+
+
+class LocalPrepareSendBody(BaseModel):
+    paths: List[str]
+    mode: str = "individual"
+    archive_name: str = ""
+    auto_extract: bool = False
+
+
+class LocalReceiveStartBody(BaseModel):
+    target_dir: str = ""
+    filename: str
+    auto_extract: bool = False
+    expected_sha256: str = ""
+    mode: str = "individual"
+    direction: str = "pull"
+    from_name: str = ""
+    to_name: str = ""
+    original_size: int = 0
+    compressed_size: int = 0
+    ratio_saved: float = 0.0
+    archive_name: str = ""
+    file_count: int = 1
+    compression_mode: str = "none"
+    source_path: str = ""
+    record_activity: bool = True
+    activity_id: str = ""
+
+
+class LocalReceiveFinishBody(BaseModel):
+    sha256: str = ""
+    auto_extract: Optional[bool] = None
+    mode: str = ""
+    speed_mbps: float = 0.0
+    record_activity: bool = True
+
+
+class LocalActivityBody(BaseModel):
+    id: str = ""
+    name: str
+    path: str = ""
+    direction: str = "push"
+    from_name: str = ""
+    to_name: str = ""
+    status: str = "transferring"
+    stage: str = "transferring"
+    progress: int = 0
+    speed_mbps: float = 0.0
+    mode: str = "individual"
+    original_size: int = 0
+    compressed_size: int = 0
+    ratio_saved: float = 0.0
+    archive_name: str = ""
+    auto_extracted: bool = False
+    file_count: int = 1
+    compression_mode: str = "none"
+    target_dir: str = ""
+    sha256: str = ""
+
+
+def _local_signaling_enabled() -> bool:
+    flag = os.environ.get("PROXSHARE_LOCAL_SIGNALING", "").strip().lower()
+    bypass = os.environ.get("VITE_DEV_AUTH_BYPASS", "").strip().lower()
+    return flag in ("1", "true", "yes") or bypass in ("1", "true", "yes")
+
+
+_ROOM_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{4,32}$")
 
 
 def _render_oauth_callback_html(
@@ -374,6 +449,9 @@ def create_api_app(
         "transfers": [],
         "p2p_sockets": set(),
         "oauth_pending": None,
+        "local_send_transfers": {},
+        "local_receive_transfers": {},
+        "local_signaling_rooms": {},
     }
 
     async def notify_peer_ws(event: Dict) -> None:
@@ -454,6 +532,7 @@ def create_api_app(
             "primary_ip": capabilities["primary_ip"],
             "default_receive_dir": fs_engine.default_receive_dir,
             "zip_threshold_bytes": get_zip_threshold_bytes(config),
+            "local_signaling": _local_signaling_enabled(),
             "local_port": effective_port,
             "relay_connected": relay_client.connected,
             "online_peers": relay_client.online_peers,
@@ -463,7 +542,11 @@ def create_api_app(
     @api_app.get("/api/system/capabilities")
     async def system_capabilities(request: Request):
         _require_local(request)
-        return {**capabilities, "zip_threshold_bytes": get_zip_threshold_bytes(config)}
+        return {
+            **capabilities,
+            "zip_threshold_bytes": get_zip_threshold_bytes(config),
+            "local_signaling": _local_signaling_enabled(),
+        }
 
     @api_app.get("/api/peers/nearby")
     async def peers_nearby(request: Request):
@@ -1490,6 +1573,499 @@ def create_api_app(
         _require_local(request)
         state["transfers"].clear()
         return {"cleared": True}
+
+    def _upsert_transfer_record(record: Dict) -> Dict:
+        tid = record["id"]
+        for existing in state["transfers"]:
+            if existing["id"] == tid:
+                existing.update(record)
+                return existing
+        state["transfers"].insert(0, record)
+        return record
+
+    def _cleanup_send_transfer(transfer_id: str) -> None:
+        info = state["local_send_transfers"].pop(transfer_id, None)
+        if not info:
+            return
+        for item in info.get("items", []):
+            if item.get("is_temp"):
+                _cleanup_file(item.get("source_path"))
+
+    @api_app.post("/api/local/rpc")
+    async def local_rpc(request: Request, body: LocalRpcBody):
+        _require_local(request)
+        action = (body.action or body.method or "").strip()
+        if not action:
+            raise HTTPException(status_code=400, detail="Missing RPC action")
+        payload = body.payload if body.payload is not None else (body.params or {})
+        try:
+            data = await asyncio.to_thread(relay_client.execute_local, action, payload)
+            return {"ok": True, "data": data}
+        except HiddenFileError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc))
+
+    @api_app.post("/api/local/transfer/activity")
+    async def local_transfer_activity(request: Request, body: LocalActivityBody):
+        _require_local(request)
+        tid = body.id.strip() or str(uuid.uuid4())
+        entry = {
+            "id": tid,
+            "file": {
+                "id": encode_id("local" if body.direction == "push" else "remote", body.path or body.name),
+                "name": body.name,
+                "path": body.path or body.name,
+                "type": "file",
+                "size": body.original_size,
+                "modifiedAt": int(time.time() * 1000),
+            },
+            "from": body.from_name or capabilities["device_name"],
+            "to": body.to_name or "Remote Peer",
+            "direction": body.direction,
+            "status": body.status,
+            "stage": body.stage,
+            "progress": max(0, min(100, int(body.progress))),
+            "speedMBps": round(float(body.speed_mbps), 2),
+            "mode": body.mode,
+            "originalSize": int(body.original_size),
+            "compressedSize": int(body.compressed_size),
+            "ratioSaved": float(body.ratio_saved),
+            "archiveName": body.archive_name,
+            "autoExtracted": bool(body.auto_extracted),
+            "fileCount": int(body.file_count),
+            "compressionMode": body.compression_mode,
+            "targetDir": body.target_dir,
+        }
+        if body.sha256:
+            entry["sha256"] = body.sha256
+        return _upsert_transfer_record(entry)
+
+    @api_app.post("/api/local/transfer/prepare-send")
+    async def local_transfer_prepare_send(request: Request, body: LocalPrepareSendBody):
+        _require_local(request)
+        if not body.paths:
+            raise HTTPException(status_code=400, detail="No paths specified")
+
+        transfer_id = str(uuid.uuid4())
+        threshold = get_zip_threshold_bytes(config)
+        prepared_items: List[Dict] = []
+
+        try:
+            if body.mode == "zip":
+                archive_name = sanitize_archive_name(body.archive_name or default_archive_name())
+                fd, tmp_zip = tempfile.mkstemp(prefix="proxshare_wrtc_send_", suffix=".zip")
+                os.close(fd)
+                try:
+                    meta = await asyncio.to_thread(create_bundle_zip, body.paths, tmp_zip, True)
+                    digest = await asyncio.to_thread(_sha256_file, tmp_zip)
+                except Exception:
+                    _cleanup_file(tmp_zip)
+                    raise
+                prepared_items.append(
+                    {
+                        "index": 0,
+                        "name": archive_name,
+                        "filename": archive_name,
+                        "source_path": tmp_zip,
+                        "is_temp": True,
+                        "size": meta["compressed_size"],
+                        "original_size": meta["original_size"],
+                        "compressed_size": meta["compressed_size"],
+                        "ratio_saved": meta["ratio_saved"],
+                        "file_count": meta["file_count"],
+                        "compression_mode": meta["compression_mode"],
+                        "sha256": digest,
+                        "packaged": "zip",
+                        "mode": "zip",
+                        "archive_name": archive_name,
+                        "auto_extract": bool(body.auto_extract),
+                        "origin_path": body.paths[0],
+                    }
+                )
+            else:
+                for idx, raw_path in enumerate(body.paths):
+                    target = assert_not_hidden_or_dot(raw_path)
+                    if not target.exists():
+                        raise FileNotFoundError(f"Path not found: {target}")
+                    is_dir = target.is_dir()
+                    raw_size = 0 if is_dir else target.stat().st_size
+                    should_auto_zip = is_dir or raw_size > threshold
+                    if should_auto_zip:
+                        fd, tmp_zip = tempfile.mkstemp(prefix="proxshare_wrtc_auto_", suffix=".zip")
+                        os.close(fd)
+                        try:
+                            meta = await asyncio.to_thread(create_bundle_zip, [str(target)], tmp_zip, is_dir)
+                            digest = await asyncio.to_thread(_sha256_file, tmp_zip)
+                        except Exception:
+                            _cleanup_file(tmp_zip)
+                            raise
+                        archive_name = f"{target.name}.zip"
+                        prepared_items.append(
+                            {
+                                "index": idx,
+                                "name": target.name,
+                                "filename": archive_name,
+                                "source_path": tmp_zip,
+                                "is_temp": True,
+                                "size": meta["compressed_size"],
+                                "original_size": meta["original_size"],
+                                "compressed_size": meta["compressed_size"],
+                                "ratio_saved": meta["ratio_saved"],
+                                "file_count": meta["file_count"],
+                                "compression_mode": meta["compression_mode"],
+                                "sha256": digest,
+                                "packaged": "zip",
+                                "mode": "auto_zip",
+                                "archive_name": archive_name,
+                                "auto_extract": True,
+                                "origin_path": str(target),
+                            }
+                        )
+                    else:
+                        digest = await asyncio.to_thread(_sha256_file, str(target))
+                        prepared_items.append(
+                            {
+                                "index": idx,
+                                "name": target.name,
+                                "filename": target.name,
+                                "source_path": str(target),
+                                "is_temp": False,
+                                "size": raw_size,
+                                "original_size": raw_size,
+                                "compressed_size": raw_size,
+                                "ratio_saved": 0.0,
+                                "file_count": 1,
+                                "compression_mode": "none",
+                                "sha256": digest,
+                                "packaged": "raw",
+                                "mode": "individual",
+                                "archive_name": "",
+                                "auto_extract": False,
+                                "origin_path": str(target),
+                            }
+                        )
+        except HiddenFileError as exc:
+            for item in prepared_items:
+                if item.get("is_temp"):
+                    _cleanup_file(item.get("source_path"))
+            raise HTTPException(status_code=403, detail=str(exc))
+        except FileNotFoundError as exc:
+            for item in prepared_items:
+                if item.get("is_temp"):
+                    _cleanup_file(item.get("source_path"))
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            for item in prepared_items:
+                if item.get("is_temp"):
+                    _cleanup_file(item.get("source_path"))
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            for item in prepared_items:
+                if item.get("is_temp"):
+                    _cleanup_file(item.get("source_path"))
+            raise HTTPException(status_code=500, detail=str(exc))
+
+        state["local_send_transfers"][transfer_id] = {
+            "items": prepared_items,
+            "created_at": time.time(),
+        }
+        public_items = [
+            {k: v for k, v in item.items() if k not in ("source_path", "is_temp")}
+            for item in prepared_items
+        ]
+        return {
+            "transfer_id": transfer_id,
+            "mode": body.mode,
+            "items": public_items,
+        }
+
+    @api_app.get("/api/local/transfer/chunk/{transfer_id}/{item_index}")
+    async def local_transfer_chunk(
+        request: Request,
+        transfer_id: str,
+        item_index: int,
+        offset: int = Query(default=0, ge=0),
+        length: int = Query(default=65536, ge=1, le=CHUNK_SIZE_BYTES),
+    ):
+        _require_local(request)
+        info = state["local_send_transfers"].get(transfer_id)
+        if not info:
+            raise HTTPException(status_code=404, detail="Prepared transfer not found")
+        items = info["items"]
+        if item_index < 0 or item_index >= len(items):
+            raise HTTPException(status_code=404, detail="Transfer item not found")
+        item = items[item_index]
+        source_path = item["source_path"]
+        total_size = int(item["size"])
+        if not os.path.exists(source_path):
+            raise HTTPException(status_code=404, detail="Transfer source missing")
+
+        def _read_slice() -> bytes:
+            with open(source_path, "rb") as src:
+                src.seek(offset)
+                return src.read(length)
+
+        chunk = await asyncio.to_thread(_read_slice)
+        eof = (offset + len(chunk)) >= total_size
+        headers = {
+            "X-Chunk-Offset": str(offset),
+            "X-Chunk-Length": str(len(chunk)),
+            "X-Item-Size": str(total_size),
+            "X-Item-EOF": "true" if eof else "false",
+        }
+        return Response(content=chunk, media_type="application/octet-stream", headers=headers)
+
+    @api_app.post("/api/local/transfer/finalize/{transfer_id}")
+    async def local_transfer_finalize(request: Request, transfer_id: str):
+        _require_local(request)
+        _cleanup_send_transfer(transfer_id)
+        return {"finalized": True, "transfer_id": transfer_id}
+
+    @api_app.post("/api/local/transfer/receive/start")
+    async def local_transfer_receive_start(request: Request, body: LocalReceiveStartBody):
+        _require_local(request)
+        raw_filename = body.filename.strip()
+        if not raw_filename:
+            raise HTTPException(status_code=400, detail="Missing filename")
+        clean_name = os.path.basename(raw_filename.replace("\\", "/"))
+        if not clean_name or clean_name.startswith("."):
+            raise HTTPException(status_code=403, detail="Access to hidden or dot filename is forbidden")
+
+        try:
+            dest_dir = assert_not_hidden_or_dot(body.target_dir.strip() or fs_engine.default_receive_dir)
+        except HiddenFileError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        os.makedirs(dest_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix="proxshare_in_", suffix=".part", dir=str(dest_dir))
+        os.close(fd)
+
+        receive_id = str(uuid.uuid4())
+        entry = None
+        if body.record_activity:
+            activity_id = body.activity_id.strip() or receive_id
+            display_name = body.archive_name if (body.mode == "zip" and body.archive_name) else (
+                clean_name[:-4] if (body.mode == "auto_zip" and clean_name.lower().endswith(".zip")) else clean_name
+            )
+            entry = _upsert_transfer_record(
+                {
+                    "id": activity_id,
+                    "file": {
+                        "id": encode_id("remote" if body.direction == "pull" else "local", body.source_path or clean_name),
+                        "name": display_name,
+                        "path": body.source_path or clean_name,
+                        "type": "file",
+                        "size": int(body.original_size or body.compressed_size),
+                        "modifiedAt": int(time.time() * 1000),
+                    },
+                    "from": body.from_name or "Remote Peer",
+                    "to": body.to_name or capabilities["device_name"],
+                    "direction": body.direction,
+                    "status": "transferring",
+                    "stage": "transferring",
+                    "progress": 0,
+                    "speedMBps": 0.0,
+                    "mode": body.mode,
+                    "originalSize": int(body.original_size or body.compressed_size),
+                    "compressedSize": int(body.compressed_size or body.original_size),
+                    "ratioSaved": float(body.ratio_saved),
+                    "archiveName": body.archive_name,
+                    "autoExtracted": bool(body.auto_extract),
+                    "fileCount": int(body.file_count),
+                    "compressionMode": body.compression_mode,
+                    "targetDir": str(dest_dir),
+                }
+            )
+
+        state["local_receive_transfers"][receive_id] = {
+            "tmp_path": tmp_path,
+            "dest_dir": str(dest_dir),
+            "filename": clean_name,
+            "auto_extract": bool(body.auto_extract),
+            "expected_sha256": body.expected_sha256.strip().lower(),
+            "compressed_size": int(body.compressed_size or body.original_size),
+            "received": 0,
+            "started_at": time.monotonic(),
+            "mode": body.mode,
+            "entry": entry,
+        }
+        return {
+            "receive_id": receive_id,
+            "target_dir": str(dest_dir),
+            "activity_id": entry["id"] if entry else "",
+        }
+
+    @api_app.post("/api/local/transfer/receive/chunk/{receive_id}")
+    async def local_transfer_receive_chunk(request: Request, receive_id: str):
+        _require_local(request)
+        rec = state["local_receive_transfers"].get(receive_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Receive session not found")
+        tmp_path = rec["tmp_path"]
+        chunk = await request.body()
+        if chunk:
+            def _append():
+                with open(tmp_path, "ab") as out:
+                    out.write(chunk)
+
+            await asyncio.to_thread(_append)
+            rec["received"] += len(chunk)
+            entry = rec.get("entry")
+            if entry is not None:
+                elapsed = max(time.monotonic() - rec["started_at"], 0.001)
+                entry["speedMBps"] = round((rec["received"] / elapsed) / (1024 * 1024), 2)
+                total = rec["compressed_size"]
+                entry["progress"] = min(99, int((rec["received"] / total) * 100)) if total > 0 else 99
+        return {"ok": True, "received": rec["received"]}
+
+    @api_app.post("/api/local/transfer/receive/finish/{receive_id}")
+    async def local_transfer_receive_finish(
+        request: Request,
+        receive_id: str,
+        body: Optional[LocalReceiveFinishBody] = None,
+    ):
+        _require_local(request)
+        rec = state["local_receive_transfers"].pop(receive_id, None)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Receive session not found")
+
+        tmp_path = rec["tmp_path"]
+        dest_dir = Path(rec["dest_dir"])
+        clean_name = rec["filename"]
+        entry = rec.get("entry")
+        expected_sha = (body.sha256 if body and body.sha256 else rec["expected_sha256"]).strip().lower()
+        auto_extract = rec["auto_extract"] if (body is None or body.auto_extract is None) else bool(body.auto_extract)
+
+        try:
+            actual_sha = await asyncio.to_thread(_sha256_file, tmp_path)
+            if expected_sha and actual_sha.lower() != expected_sha:
+                raise HTTPException(status_code=400, detail="SHA-256 checksum mismatch")
+
+            elapsed = max(time.monotonic() - rec["started_at"], 0.001)
+            computed_speed = round((rec["received"] / elapsed) / (1024 * 1024), 2)
+            if body and body.speed_mbps > 0:
+                computed_speed = round(float(body.speed_mbps), 2)
+
+            if auto_extract and clean_name.lower().endswith(".zip"):
+                if entry is not None:
+                    entry["stage"] = "extracting"
+                extracted = await asyncio.to_thread(safe_extract_zip, tmp_path, str(dest_dir))
+                _cleanup_file(tmp_path)
+                tmp_path = None
+                extracted_sha = ""
+                if len(extracted) == 1:
+                    extracted_sha = await asyncio.to_thread(_sha256_file, extracted[0])
+                if entry is not None:
+                    entry["progress"] = 100
+                    entry["speedMBps"] = computed_speed
+                    entry["status"] = "completed"
+                    entry["stage"] = "completed"
+                    entry["autoExtracted"] = True
+                    if extracted_sha:
+                        entry["sha256"] = extracted_sha
+                return {
+                    "saved": extracted[0] if len(extracted) == 1 else str(dest_dir),
+                    "filename": os.path.basename(extracted[0]) if len(extracted) == 1 else clean_name,
+                    "size": rec["received"],
+                    "sha256": actual_sha,
+                    "extracted_sha256": extracted_sha,
+                    "extracted_files": extracted,
+                    "auto_extracted": True,
+                }
+
+            final_path = dest_dir / clean_name
+            assert_not_hidden_or_dot(final_path)
+            await asyncio.to_thread(shutil.move, tmp_path, str(final_path))
+            tmp_path = None
+            if entry is not None:
+                entry["progress"] = 100
+                entry["speedMBps"] = computed_speed
+                entry["status"] = "completed"
+                entry["stage"] = "completed"
+                entry["sha256"] = actual_sha
+            return {
+                "saved": str(final_path),
+                "filename": clean_name,
+                "size": rec["received"],
+                "sha256": actual_sha,
+                "extracted_files": [],
+                "auto_extracted": False,
+            }
+        except HiddenFileError as exc:
+            if entry is not None:
+                entry["status"] = "failed"
+                entry["stage"] = "failed"
+            raise HTTPException(status_code=403, detail=str(exc))
+        except HTTPException:
+            if entry is not None:
+                entry["status"] = "failed"
+                entry["stage"] = "failed"
+            raise
+        except Exception as exc:
+            if entry is not None:
+                entry["status"] = "failed"
+                entry["stage"] = "failed"
+            raise HTTPException(status_code=500, detail=str(exc))
+        finally:
+            _cleanup_file(tmp_path)
+
+    @api_app.post("/api/local/transfer/receive/abort/{receive_id}")
+    async def local_transfer_receive_abort(request: Request, receive_id: str):
+        _require_local(request)
+        rec = state["local_receive_transfers"].pop(receive_id, None)
+        if not rec:
+            return {"aborted": False}
+        _cleanup_file(rec.get("tmp_path"))
+        entry = rec.get("entry")
+        if entry is not None:
+            entry["status"] = "failed"
+            entry["stage"] = "failed"
+        return {"aborted": True}
+
+    @api_app.websocket("/api/dev/signaling/{room_code}")
+    async def dev_signaling_ws(websocket: WebSocket, room_code: str):
+        if not _local_signaling_enabled():
+            await websocket.close(code=1008)
+            return
+        host = websocket.client.host if websocket.client else ""
+        if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+            await websocket.close(code=1008)
+            return
+        if not _ROOM_CODE_RE.fullmatch(room_code):
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        rooms = state["local_signaling_rooms"]
+        room = rooms.setdefault(room_code, set())
+        room.add(websocket)
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                dead = []
+                for peer_ws in list(room):
+                    if peer_ws is websocket:
+                        continue
+                    try:
+                        await peer_ws.send_text(raw)
+                    except Exception:
+                        dead.append(peer_ws)
+                for peer_ws in dead:
+                    room.discard(peer_ws)
+        except Exception:
+            pass
+        finally:
+            room.discard(websocket)
+            if not room:
+                rooms.pop(room_code, None)
 
     def store_oauth_payload(
         code: str = "",

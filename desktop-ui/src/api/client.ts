@@ -1,3 +1,4 @@
+import { webrtcTransport } from '../lib/webrtcTransport';
 import {
   AppStatus,
   FsListing,
@@ -10,6 +11,8 @@ import {
   TransferRecord,
   TrustedDevice,
 } from '../types';
+
+export type TransportMode = 'lan' | 'webrtc';
 
 const API_BASE = '';
 
@@ -25,7 +28,27 @@ async function parseError(response: Response, fallback: string): Promise<string>
   }
 }
 
+function base64ToBlobUrl(contentB64: string, mime: string): string {
+  const binary = atob(contentB64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
+  return URL.createObjectURL(blob);
+}
+
 class ProxShareAPI {
+  private mode: TransportMode = 'lan';
+
+  setTransportMode(next: TransportMode): void {
+    this.mode = next;
+  }
+
+  getTransportMode(): TransportMode {
+    return this.mode;
+  }
+
   async getStatus(): Promise<AppStatus> {
     const response = await fetch(`${API_BASE}/api/status`);
     if (!response.ok) throw new Error(await parseError(response, 'Failed to get app status'));
@@ -85,6 +108,11 @@ class ProxShareAPI {
   }
 
   async disconnectSession(): Promise<SessionState> {
+    if (this.mode === 'webrtc') {
+      await webrtcTransport.disconnect();
+      this.mode = 'lan';
+      return this.getSession();
+    }
     const response = await fetch(`${API_BASE}/api/session/disconnect`, { method: 'POST' });
     if (!response.ok) throw new Error(await parseError(response, 'Failed to disconnect session'));
     return response.json();
@@ -137,12 +165,18 @@ class ProxShareAPI {
   }
 
   async getRoots(side: PaneSide): Promise<FsRoot[]> {
+    if (side === 'remote' && this.mode === 'webrtc') {
+      return await webrtcTransport.callRpc<FsRoot[]>('list_roots', {});
+    }
     const response = await fetch(`${API_BASE}/api/fs/roots?side=${encodeURIComponent(side)}`);
     if (!response.ok) throw new Error(await parseError(response, 'Failed to load locations'));
     return response.json();
   }
 
   async listDir(side: PaneSide, path: string): Promise<FsListing> {
+    if (side === 'remote' && this.mode === 'webrtc') {
+      return await webrtcTransport.callRpc<FsListing>('list_dir', { path });
+    }
     const params = new URLSearchParams({ side, path });
     const response = await fetch(`${API_BASE}/api/fs/list?${params.toString()}`);
     if (!response.ok) throw new Error(await parseError(response, 'Failed to list directory'));
@@ -150,6 +184,10 @@ class ProxShareAPI {
   }
 
   async createFolder(side: PaneSide, parentPath: string, name: string): Promise<void> {
+    if (side === 'remote' && this.mode === 'webrtc') {
+      await webrtcTransport.callRpc('mkdir', { parent_dir: parentPath, folder_name: name });
+      return;
+    }
     const response = await fetch(`${API_BASE}/api/fs/mkdir`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -159,6 +197,10 @@ class ProxShareAPI {
   }
 
   async renameItem(side: PaneSide, oldPath: string, newName: string): Promise<void> {
+    if (side === 'remote' && this.mode === 'webrtc') {
+      await webrtcTransport.callRpc('rename', { old_path: oldPath, new_name: newName });
+      return;
+    }
     const response = await fetch(`${API_BASE}/api/fs/rename`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -168,6 +210,10 @@ class ProxShareAPI {
   }
 
   async deleteItem(side: PaneSide, path: string): Promise<void> {
+    if (side === 'remote' && this.mode === 'webrtc') {
+      await webrtcTransport.callRpc('delete', { path });
+      return;
+    }
     const params = new URLSearchParams({ side, path });
     const response = await fetch(`${API_BASE}/api/fs/item?${params.toString()}`, { method: 'DELETE' });
     if (!response.ok) throw new Error(await parseError(response, 'Failed to delete item'));
@@ -178,6 +224,9 @@ class ProxShareAPI {
     targetDir: string,
     options: { mode?: 'individual' | 'zip'; archiveName?: string; autoExtract?: boolean } = {}
   ): Promise<TransferRecord[]> {
+    if (this.mode === 'webrtc') {
+      return await webrtcTransport.pushFiles(paths, targetDir, options);
+    }
     const response = await fetch(`${API_BASE}/api/transfers/push`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -198,6 +247,9 @@ class ProxShareAPI {
     targetDir: string,
     options: { mode?: 'individual' | 'zip'; archiveName?: string; autoExtract?: boolean } = {}
   ): Promise<TransferRecord[]> {
+    if (this.mode === 'webrtc') {
+      return await webrtcTransport.pullFiles(paths, targetDir, options);
+    }
     const response = await fetch(`${API_BASE}/api/transfers/pull`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -249,6 +301,32 @@ class ProxShareAPI {
   getPreviewUrl(side: PaneSide, path: string): string {
     const params = new URLSearchParams({ side, path });
     return `${API_BASE}/api/preview?${params.toString()}`;
+  }
+
+  async fetchRemoteThumbnailBlobUrl(
+    path: string,
+    options: { maxSize?: number; mode?: 'cover' | 'contain'; aspect?: 'square' | 'wide' } = {}
+  ): Promise<string> {
+    const data = await webrtcTransport.callRpc<{ content_b64: string; mime?: string }>(
+      'thumbnail',
+      {
+        file_path: path,
+        max_size: options.maxSize ?? 240,
+        mode: options.mode ?? 'cover',
+        aspect: options.aspect ?? 'square',
+      },
+      20000
+    );
+    return base64ToBlobUrl(data.content_b64, data.mime ?? 'image/png');
+  }
+
+  async fetchRemotePreviewBlobUrl(path: string): Promise<string> {
+    const data = await webrtcTransport.callRpc<{ content_b64: string; mime?: string }>(
+      'media_preview',
+      { file_path: path },
+      60000
+    );
+    return base64ToBlobUrl(data.content_b64, data.mime ?? 'application/octet-stream');
   }
 }
 
