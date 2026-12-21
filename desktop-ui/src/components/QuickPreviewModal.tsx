@@ -7,16 +7,54 @@ import { formatFileSize, getFileExtensionTag, isVideoFile } from '../utils/helpe
 interface QuickPreviewModalProps {
   side: PaneSide;
   item: FsItem;
+  transportMode?: 'lan' | 'webrtc';
   onClose: () => void;
 }
 
-export default function QuickPreviewModal({ side, item, onClose }: QuickPreviewModalProps) {
+export default function QuickPreviewModal({
+  side,
+  item,
+  transportMode = 'lan',
+  onClose,
+}: QuickPreviewModalProps) {
   const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(null);
   const [failed, setFailed] = useState(false);
+  const useRemoteWebRtc = side === 'remote' && transportMode === 'webrtc';
+  const [src, setSrc] = useState<string>(() =>
+    useRemoteWebRtc ? '' : api.getPreviewUrl(side, item.path)
+  );
 
   const isVideo = isVideoFile(item.name);
-  const src = api.getPreviewUrl(side, item.path);
   const tag = getFileExtensionTag(item.name);
+
+  useEffect(() => {
+    if (!useRemoteWebRtc) {
+      setSrc(api.getPreviewUrl(side, item.path));
+      setFailed(false);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl = '';
+    setFailed(false);
+    setSrc('');
+    api
+      .fetchRemotePreviewBlobUrl(item.path)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setSrc(url);
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [side, item.path, useRemoteWebRtc]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -78,6 +116,8 @@ export default function QuickPreviewModal({ side, item, onClose }: QuickPreviewM
               <Film className="w-8 h-8 text-slate-500" strokeWidth={1.5} aria-hidden="true" />
               <p className="text-xs font-medium">Preview unavailable for this file.</p>
             </div>
+          ) : !src ? (
+            <div className="text-xs text-slate-600 py-12">Loading preview…</div>
           ) : isVideo ? (
             <video
               src={src}

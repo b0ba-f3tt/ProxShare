@@ -44,6 +44,7 @@ interface PaneProps {
   side: PaneSide;
   title: string;
   deviceType?: DeviceType;
+  transportMode?: 'lan' | 'webrtc';
   initialPath?: string;
   isActive: boolean;
   refreshTrigger: number;
@@ -117,19 +118,78 @@ const CATEGORY_STYLE: Record<
   },
 };
 
+function useThumbnailSrc(
+  side: PaneSide,
+  path: string,
+  transportMode: 'lan' | 'webrtc',
+  category: FileCategory,
+  size: 'sm' | 'lg'
+): { src: string; failed: boolean } {
+  const shouldFetch =
+    side === 'remote' &&
+    transportMode === 'webrtc' &&
+    (category === 'image' || category === 'svg' || category === 'video');
+  const maxSize = size === 'lg' ? 320 : 96;
+  const mode = category === 'svg' ? 'contain' : 'cover';
+  const aspect = size === 'lg' ? 'wide' : 'square';
+
+  const [state, setState] = useState<{ src: string; failed: boolean }>(() => ({
+    src: shouldFetch ? '' : api.getThumbnailUrl(side, path, { maxSize, mode, aspect }),
+    failed: false,
+  }));
+
+  useEffect(() => {
+    if (!shouldFetch) {
+      setState({
+        src: api.getThumbnailUrl(side, path, { maxSize, mode, aspect }),
+        failed: false,
+      });
+      return;
+    }
+    let cancelled = false;
+    let objectUrl = '';
+    setState({ src: '', failed: false });
+    api
+      .fetchRemoteThumbnailBlobUrl(path, { maxSize, mode, aspect })
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setState({ src: url, failed: false });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setState({ src: '', failed: true });
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [shouldFetch, side, path, maxSize, mode, aspect]);
+
+  return state;
+}
+
 function ItemMedia({
   side,
   item,
   size,
+  transportMode = 'lan',
   onPreview,
 }: {
   side: PaneSide;
   item: FsItem;
   size: 'sm' | 'lg';
+  transportMode?: 'lan' | 'webrtc';
   onPreview?: () => void;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const category = item.type === 'folder' ? 'other' : getFileCategory(item.name);
+  const remoteThumb = useThumbnailSrc(side, item.path, transportMode, category, size);
 
   if (item.type === 'folder') {
     if (size === 'lg') {
@@ -146,17 +206,13 @@ function ItemMedia({
     );
   }
 
-  const category = getFileCategory(item.name);
   const tag = getFileExtensionTag(item.name);
+  const failedNow = imgFailed || remoteThumb.failed;
 
   if (category === 'image' || category === 'svg') {
-    const thumbUrl = api.getThumbnailUrl(side, item.path, {
-      maxSize: size === 'lg' ? 320 : 96,
-      mode: category === 'svg' ? 'contain' : 'cover',
-      aspect: size === 'lg' ? 'wide' : 'square',
-    });
+    const thumbUrl = remoteThumb.src;
 
-    const mediaNode = imgFailed ? (
+    const mediaNode = failedNow ? (
       <div
         className={`flex flex-col items-center justify-center gap-1 bg-slate-900/[0.05] ring-1 ring-inset ring-slate-900/10 rounded-md text-slate-600 ${
           size === 'lg' ? 'w-full aspect-[16/10]' : 'w-8 h-8 shrink-0'
@@ -175,22 +231,24 @@ function ItemMedia({
           category === 'svg' ? 'bg-white' : 'bg-slate-100/90'
         } ${size === 'lg' ? 'w-full aspect-[16/10]' : 'w-8 h-8 shrink-0'}`}
       >
-        <img
-          src={thumbUrl}
-          alt={item.name}
-          width={size === 'lg' ? 240 : 32}
-          height={size === 'lg' ? 150 : 32}
-          loading="lazy"
-          onLoad={() => setLoaded(true)}
-          onError={() => setImgFailed(true)}
-          className={`w-full h-full ${category === 'svg' ? 'object-contain p-1.5' : 'object-cover'} ${
-            loaded ? 'media-fade-in opacity-100' : 'opacity-0'
-          }`}
-        />
+        {thumbUrl && (
+          <img
+            src={thumbUrl}
+            alt={item.name}
+            width={size === 'lg' ? 240 : 32}
+            height={size === 'lg' ? 150 : 32}
+            loading="lazy"
+            onLoad={() => setLoaded(true)}
+            onError={() => setImgFailed(true)}
+            className={`w-full h-full ${category === 'svg' ? 'object-contain p-1.5' : 'object-cover'} ${
+              loaded ? 'media-fade-in opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
       </div>
     );
 
-    if (onPreview && !imgFailed) {
+    if (onPreview && !failedNow) {
       return (
         <button
           type="button"
@@ -210,11 +268,7 @@ function ItemMedia({
   }
 
   if (category === 'video') {
-    const thumbUrl = api.getThumbnailUrl(side, item.path, {
-      maxSize: size === 'lg' ? 320 : 96,
-      mode: 'cover',
-      aspect: size === 'lg' ? 'wide' : 'square',
-    });
+    const thumbUrl = remoteThumb.src;
 
     const videoNode = (
       <div
@@ -222,7 +276,7 @@ function ItemMedia({
           size === 'lg' ? 'w-full aspect-[16/10]' : 'w-8 h-8 shrink-0'
         }`}
       >
-        {!imgFailed ? (
+        {!failedNow && thumbUrl ? (
           <img
             src={thumbUrl}
             alt={item.name}
@@ -305,6 +359,7 @@ export default function Pane({
   side,
   title,
   deviceType = 'desktop',
+  transportMode = 'lan',
   initialPath = '',
   isActive,
   refreshTrigger,
@@ -957,6 +1012,7 @@ export default function Pane({
                     side={side}
                     item={item}
                     size="sm"
+                    transportMode={transportMode}
                     onPreview={
                       item.type === 'file' && isPreviewableMedia(item.name)
                         ? () => onPreviewItem(side, item)
@@ -1019,6 +1075,7 @@ export default function Pane({
                       side={side}
                       item={item}
                       size="lg"
+                      transportMode={transportMode}
                       onPreview={
                         item.type === 'file' && isPreviewableMedia(item.name)
                           ? () => onPreviewItem(side, item)

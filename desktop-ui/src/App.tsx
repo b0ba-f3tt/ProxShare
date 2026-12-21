@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import TitleBar from './components/TitleBar';
 import LoginScreen from './components/LoginScreen';
-import HomeScreen from './components/HomeScreen';
+import HomeScreen, { GlobalHostStatus } from './components/HomeScreen';
 import Pane, { DragTransferPayload } from './components/Pane';
 import TransferRail from './components/TransferRail';
 import ActivityDrawer from './components/ActivityDrawer';
@@ -10,6 +10,8 @@ import TransferOptionsModal from './components/TransferOptionsModal';
 import api from './api/client';
 import { DEV_AUTH_BYPASS } from './config/constants';
 import { isPreviewableMedia } from './utils/helpers';
+import { configureLocalSignaling } from './lib/signaling';
+import { generateGlobalCode, webrtcTransport } from './lib/webrtcTransport';
 import {
   cacheProfile,
   fetchTrustedDevicesCloud,
@@ -50,6 +52,11 @@ function App() {
   const [receiveDir, setReceiveDir] = useState('');
   const [pairingBusy, setPairingBusy] = useState(false);
   const [pairingError, setPairingError] = useState('');
+  const [globalCode, setGlobalCode] = useState(() => generateGlobalCode());
+  const [globalStatus, setGlobalStatus] = useState<GlobalHostStatus>('idle');
+  const [globalBusy, setGlobalBusy] = useState(false);
+  const [globalError, setGlobalError] = useState('');
+  const [globalTabActive, setGlobalTabActive] = useState(false);
 
   const [activePane, setActivePane] = useState<PaneSide>('local');
   const [localSelected, setLocalSelected] = useState<FsItem[]>([]);
@@ -156,7 +163,13 @@ function App() {
       if (typeof caps.zip_threshold_bytes === 'number' && caps.zip_threshold_bytes > 0) {
         setZipThresholdBytes(caps.zip_threshold_bytes);
       }
-      setSession(sess);
+      if (caps.local_signaling) {
+        configureLocalSignaling(true);
+        (window as unknown as Record<string, unknown>).__PROXSHARE_WEBRTC__ = webrtcTransport;
+      }
+      if (api.getTransportMode() !== 'webrtc') {
+        setSession(sess);
+      }
       setReceiveDir(dir.path);
       setTransferCount(transfers.length);
       if (sess.trusted_devices) {
@@ -208,14 +221,66 @@ function App() {
   }, [user]);
 
   useEffect(() => {
+    webrtcTransport.setCallbacks({
+      onConnected: ({ session: webrtcSession }) => {
+        api.setTransportMode('webrtc');
+        setSession(webrtcSession);
+        setLocalSelected([]);
+        setRemoteSelected([]);
+        setErrorBanner('');
+        setGlobalError('');
+        setGlobalStatus('connected');
+      },
+      onDisconnected: () => {
+        api.setTransportMode('lan');
+        setSession((prev) => (prev ? { ...prev, active: false, locked: false, remote_peer: null, transport: null } : null));
+        setLocalSelected([]);
+        setRemoteSelected([]);
+        setActivityDrawerOpen(false);
+        setGlobalCode(generateGlobalCode());
+        setGlobalStatus('idle');
+      },
+      onHostStatus: (status) => {
+        setGlobalStatus(status);
+      },
+    });
+    return () => {
+      webrtcTransport.setCallbacks({});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user || !capabilities || !globalTabActive || session?.locked) return;
+    let cancelled = false;
+    webrtcTransport
+      .startHosting(globalCode, {
+        peerId: capabilities.device_fingerprint || capabilities.device_name,
+        deviceName: capabilities.device_name,
+        deviceType: capabilities.device_type,
+        deviceFingerprint: capabilities.device_fingerprint,
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setGlobalError(err instanceof Error ? err.message : 'Unable to start global signaling');
+          setGlobalStatus('idle');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, capabilities, globalTabActive, globalCode, session?.locked]);
+
+  useEffect(() => {
     if (!user || session?.locked) return;
     const intervalMs = capabilities?.device_type === 'desktop' ? 5000 : 2500;
     const timer = window.setInterval(() => {
       refreshNearby();
-      api
-        .getSession()
-        .then((next) => setSession(next))
-        .catch(() => {});
+      if (api.getTransportMode() !== 'webrtc') {
+        api
+          .getSession()
+          .then((next) => setSession(next))
+          .catch(() => {});
+      }
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [user, session?.locked, capabilities?.device_type, refreshNearby]);
@@ -337,6 +402,47 @@ function App() {
     }
   };
 
+  const handleConnectGlobal = async (code: string) => {
+    if (!capabilities) return;
+    setGlobalBusy(true);
+    setGlobalError('');
+    try {
+      const { session: next } = await webrtcTransport.connectToRoom(code, {
+        peerId: capabilities.device_fingerprint || capabilities.device_name,
+        deviceName: capabilities.device_name,
+        deviceType: capabilities.device_type,
+        deviceFingerprint: capabilities.device_fingerprint,
+      });
+      api.setTransportMode('webrtc');
+      setSession(next);
+      setLocalSelected([]);
+      setRemoteSelected([]);
+      setErrorBanner('');
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : 'Unable to connect via Global P2P');
+    } finally {
+      setGlobalBusy(false);
+    }
+  };
+
+  const handleRegenerateGlobalCode = async () => {
+    const nextCode = generateGlobalCode();
+    setGlobalError('');
+    setGlobalCode(nextCode);
+    if (capabilities && globalTabActive && !session?.locked) {
+      try {
+        await webrtcTransport.startHosting(nextCode, {
+          peerId: capabilities.device_fingerprint || capabilities.device_name,
+          deviceName: capabilities.device_name,
+          deviceType: capabilities.device_type,
+          deviceFingerprint: capabilities.device_fingerprint,
+        });
+      } catch (err) {
+        setGlobalError(err instanceof Error ? err.message : 'Failed to rotate global code');
+      }
+    }
+  };
+
   const handleUpdateReceiveDir = async (nextDir: string) => {
     try {
       const res = await api.setReceiveDir(nextDir);
@@ -358,12 +464,17 @@ function App() {
 
   const handleDisconnectHome = async () => {
     try {
+      const wasWebRtc = api.getTransportMode() === 'webrtc';
       const next = await api.disconnectSession();
       setSession(next);
       setLocalSelected([]);
       setRemoteSelected([]);
       setActivityDrawerOpen(false);
       setErrorBanner('');
+      if (wasWebRtc) {
+        setGlobalCode(generateGlobalCode());
+        setGlobalStatus('idle');
+      }
       refreshNearby();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to disconnect session');
@@ -373,12 +484,16 @@ function App() {
   const handleSignOut = async () => {
     if (session?.locked) {
       await api.disconnectSession().catch(() => {});
+    } else {
+      await webrtcTransport.stopHosting().catch(() => {});
     }
     await signOutAccount();
     setSession(null);
     setLocalSelected([]);
     setRemoteSelected([]);
     setActivityDrawerOpen(false);
+    setGlobalStatus('idle');
+    setGlobalTabActive(false);
     setUser(null);
   };
 
@@ -434,6 +549,11 @@ function App() {
     }
     setPendingTransfer({ direction, items, targetDir });
   };
+
+  const transportMode: 'lan' | 'webrtc' =
+    session?.transport === 'webrtc' || session?.transport === 'webrtc-relay'
+      ? 'webrtc'
+      : 'lan';
 
   const currentView: 'login' | 'home' | 'workspace' = !user
     ? 'login'
@@ -502,12 +622,20 @@ function App() {
           receiveDir={receiveDir}
           pairingBusy={pairingBusy}
           pairingError={pairingError}
+          globalCode={globalCode}
+          globalStatus={globalStatus}
+          globalBusy={globalBusy}
+          globalError={globalError}
           onPair={handlePair}
+          onConnectGlobal={handleConnectGlobal}
+          onRegenerateGlobalCode={handleRegenerateGlobalCode}
           onRegeneratePin={handleRegeneratePin}
           onUpdateReceiveDir={handleUpdateReceiveDir}
           onRemoveTrusted={handleRemoveTrusted}
           onRefreshPeers={refreshNearby}
           onClearError={() => setPairingError('')}
+          onClearGlobalError={() => setGlobalError('')}
+          onGlobalTabChange={(active) => setGlobalTabActive(active)}
         />
       ) : (
         <>
@@ -552,6 +680,7 @@ function App() {
                 side="remote"
                 title={session?.remote_peer?.device_name || 'Connected Peer'}
                 deviceType={session?.remote_peer?.device_type}
+                transportMode={transportMode}
                 isActive={activePane === 'remote'}
                 refreshTrigger={remoteRefresh}
                 selectAllSignal={remoteSelectAllSignal}
@@ -605,6 +734,7 @@ function App() {
             <QuickPreviewModal
               side={previewTarget.side}
               item={previewTarget.item}
+              transportMode={transportMode}
               onClose={() => setPreviewTarget(null)}
             />
           )}

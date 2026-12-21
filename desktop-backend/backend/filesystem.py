@@ -299,6 +299,8 @@ class FileSystemEngine:
             raise PermissionError(f"Permission denied: {target}") from exc
 
         for entry in entries:
+            if entry.name.startswith("proxshare_in_") and entry.name.endswith(".part"):
+                continue
             entry_path = Path(entry.path)
             if is_entry_hidden(entry_path):
                 continue
@@ -319,6 +321,20 @@ class FileSystemEngine:
 
         items.sort(key=lambda item: (0 if item["type"] == "folder" else 1, item["name"].lower()))
         return {"path": str(target), "items": items}
+
+    def stat(self, path: str) -> Dict:
+        target = assert_not_hidden_or_dot(path)
+        if not target.exists():
+            raise FileNotFoundError(f"Path not found: {target}")
+        st = target.stat()
+        is_dir = target.is_dir()
+        return {
+            "name": target.name,
+            "path": str(target),
+            "type": "folder" if is_dir else "file",
+            "size": 0 if is_dir else st.st_size,
+            "modifiedAt": int(st.st_mtime * 1000),
+        }
 
     def mkdir(self, parent_dir: str, folder_name: str) -> Dict:
         base = assert_not_hidden_or_dot(parent_dir)

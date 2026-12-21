@@ -23,6 +23,7 @@ export interface SystemCapabilities {
   transports: string[];
   platform: string;
   zip_threshold_bytes?: number;
+  local_signaling?: boolean;
 }
 
 export interface NearbyPeer {
@@ -64,7 +65,8 @@ export interface SessionState {
   peer_a: string | null;
   peer_b: string | null;
   role: 'host' | 'guest' | null;
-  transport: 'direct' | 'relay' | null;
+  transport: 'direct' | 'relay' | 'webrtc' | 'webrtc-relay' | null;
+  connection_kind?: 'direct' | 'relay';
   locked_at: number | null;
   remote_peer: RemoteSessionPeer | null;
   pairing_pin?: string;
@@ -144,6 +146,7 @@ export interface AppStatus {
   primary_ip: string;
   default_receive_dir: string;
   zip_threshold_bytes?: number;
+  local_signaling?: boolean;
   local_port: number;
   relay_connected: boolean;
   online_peers: string[];
